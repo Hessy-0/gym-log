@@ -205,18 +205,23 @@ function rowsOf(ex) {
   while (rows.length < S.ex[ex].sets) rows.push(["", ""]);
   return rows;
 }
-// Alle Sätze am oberen Ende geschafft? Dann mehr Gewicht vorschlagen.
+// Verschiedene Gewichte in einem Training, z. B. 15, 17,5, 20 kg
+const ramped = last => !!last && last.sets.some(s => s[0] !== last.sets[0][0]);
+const topKg = last => Math.max(...last.sets.map(s => s[0]));
+// Oberes Ende geschafft? Dann mehr Gewicht vorschlagen. Bei steigendem Gewicht zählt nur das schwerste.
 function suggestion(ex, last) {
   const e = S.ex[ex];
-  if (!last || last.sets.length < e.sets || !last.sets.every(([kg, r]) => kg > 0 && r >= e.hi)) return null;
-  return Math.min(...last.sets.map(s => s[0])) + e.step;
+  if (!last || !topKg(last) || (!ramped(last) && last.sets.length < e.sets)) return null;
+  return last.sets.every(([kg, r]) => kg < topKg(last) || r >= e.hi) ? topKg(last) + e.step : null;
 }
 function hintKg(ex, i) {
-  const rows = rowsOf(ex), last = lastOf(ex);
-  for (let k = i - 1; k >= 0; k--) if (rows[k][0]) return rows[k][0];
-  const up = suggestion(ex, last);
-  const kg = up ?? (last?.sets[i] ?? last?.sets.at(-1))?.[0];
-  return kg ? String(kg).replace(".", ",") : "";
+  const rows = rowsOf(ex), last = lastOf(ex), up = suggestion(ex, last), show = kg => kg ? String(kg).replace(".", ",") : "";
+  const above = rows.slice(0, i).map(r => r[0]).filter(Boolean).at(-1);
+  if (ramped(last) && last.sets[i]) { // gleiche Steigerung wie letztes Mal
+    const old = last.sets[i][0], kg = up && old === topKg(last) ? up : old;
+    return i && old >= last.sets[i - 1][0] && num(above) > kg ? above : show(kg);
+  }
+  return above || show(up ?? (last?.sets[i] ?? last?.sets.at(-1))?.[0]);
 }
 function lastCell(ex, i) {
   const last = lastOf(ex)?.sets[i], [k, r] = rowsOf(ex)[i], reps = num(r);
@@ -232,7 +237,7 @@ function exBlock(ex) {
   const e = S.ex[ex], last = lastOf(ex), up = suggestion(ex, last);
   return `<section class="ex" data-ex="${esc(ex)}">
     <div class="exhead"><h2>${esc(e.name)}</h2><span class="mute">${e.sets} × ${e.lo}–${e.hi}</span></div>
-    ${up ? `<p class="tip">Letztes Mal alles geschafft. Versuch heute ${n1(up)} kg.</p>` : ""}
+    ${up ? `<p class="tip">${ramped(last) ? `Letztes Mal ${n1(topKg(last))} kg voll geschafft. Versuch als schwersten Satz` : "Letztes Mal alles geschafft. Versuch"} heute ${n1(up)} kg.</p>` : ""}
     <table class="sets"><thead><tr><th>Satz</th><th>kg</th><th>Wdh.</th><th>${last ? "Letztes Mal" : ""}</th></tr></thead><tbody>
     ${rowsOf(ex).map(([kg, r], i) => `<tr><td class="num">${i + 1}</td>
       <td><input data-f="0" data-i="${i}" inputmode="decimal" autocomplete="off" maxlength="6" value="${esc(kg)}" placeholder="${esc(hintKg(ex, i))}" aria-label="${esc(e.name)}, Satz ${i + 1}, Kilogramm"></td>

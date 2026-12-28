@@ -51,6 +51,7 @@ h2 { font: 700 23px/1.2 var(--num); }
 .seg [aria-pressed=true] { background: var(--ink); color: var(--paper); }
 input, select { background: var(--field); border: 1px solid var(--line); border-radius: 8px; min-height: 44px; padding: 0 10px; width: 100%; min-width: 0; }
 input::placeholder { color: var(--mute); opacity: .75; }
+.swap { width: auto; max-width: 50%; border: 0; background: none; padding: 0 4px; color: var(--curve); font-weight: 600; text-align: right; text-align-last: right; appearance: none; -webkit-appearance: none; }
 .date { width: auto; border: 0; background: none; padding: 0; color: var(--mute); font-size: 16px; }
 
 /* Satz-Tabelle */
@@ -136,6 +137,19 @@ const START = {
   body: [],      // { date, kg }
   draft: null, edit: null, lastBackup: null,
 };
+// Übungen für denselben Muskel, falls ein Gerät besetzt ist
+const SIMILAR = [
+  ["Bankdrücken", "Brustpresse", "Kurzhantel-Bankdrücken", "Schrägbankdrücken", "Schräge Brustpresse", "Butterfly", "Liegestütze"],
+  ["Kabelrudern", "Rudermaschine", "Brustgestütztes Rudern", "Kurzhantelrudern"],
+  ["Latzug", "Latzug-Maschine", "Klimmzüge"],
+  ["Beinpresse", "Beinstrecker", "Ausfallschritte"],
+  ["Beinbeuger", "Beinbeuger liegend", "Beinbeuger sitzend", "Hip Thrust"],
+  ["Seitheben", "Seitheben am Kabel", "Seitheben-Maschine"],
+  ["Schulterdrücken", "Schulterpresse", "Kurzhantel-Schulterdrücken"],
+  ["Reverse Butterfly", "Face Pulls", "Vorgebeugtes Seitheben"],
+  ["Trizepsdrücken", "Trizepsdrücken über Kopf", "Dips-Maschine"],
+  ["Bizepscurls", "Hammercurls", "Kabelcurls", "Bizepsmaschine"],
+];
 const GOAL = 3; // Trainings pro Woche
 
 let S = load(), tab = "training", range = 28, openEx = null;
@@ -199,7 +213,36 @@ function active() {
 const filled = a => Object.values(a.rows).some(rows => rows.some(r => r[0] || r[1]));
 const anchor = a => [a.date, a.id ?? Number.MAX_SAFE_INTEGER];
 const lastOf = ex => history(ex, ...anchor(active())).at(-1);
-const shownEx = a => [...S.plan[a.plan], ...Object.keys(a.rows).filter(id => !S.plan[a.plan].includes(id) && a.rows[id].some(r => r[0] || r[1]))];
+// Übungen von heute: Plan, getauschte Übungen und alles, was sonst schon Einträge hat
+function shownEx(a) {
+  const has = id => a.rows[id]?.some(r => r[0] || r[1]), out = [], add = (ex, slot) => { if (!out.some(o => o.ex === ex)) out.push({ ex, slot }); };
+  for (const slot of S.plan[a.plan]) { add(a.swap?.[slot] ?? slot, slot); if (has(slot)) add(slot, slot); }
+  for (const ex of Object.keys(a.rows)) if (has(ex)) add(ex, Object.keys(a.swap ?? {}).find(k => a.swap[k] === ex) ?? ex);
+  return out;
+}
+const sameName = (x, y) => x.trim().toLowerCase() === y.trim().toLowerCase();
+function alternatives(slot) {
+  const shown = shownEx(active()).map(o => S.ex[o.ex].name), names = [S.ex[slot].name, START.ex[slot]?.name ?? ""];
+  const group = SIMILAR.find(g => g.some(n => sameName(n, names[0]))) ?? SIMILAR.find(g => g.includes(names[1])) ?? [];
+  const used = S.sessions.flatMap(x => x.items.filter(i => i.for === slot).map(i => S.ex[i.ex].name)).reverse();
+  return [...new Set([...used, ...group])].filter(n => !shown.some(x => sameName(x, n)) && !sameName(n, names[0]));
+}
+function swap(slot, now, value) {
+  const a = active(); let name = value.slice(2), id = slot;
+  if (value === "new") { name = (prompt("Welche Übung machst du stattdessen?") ?? "").trim().slice(0, 40); if (!name) return render(); }
+  if (value !== "back") {
+    id = Object.keys(S.ex).find(k => sameName(S.ex[k].name, name));
+    if (!id) { id = "u" + Date.now(); const { sets, lo, hi, step } = S.ex[slot]; S.ex[id] = { name, sets, lo, hi, step }; }
+  }
+  if (id !== slot && id !== now && shownEx(a).some(o => o.ex === id)) { toast(S.ex[id].name + " steht heute schon in deinem Training."); return render(); }
+  const old = a.rows[now] ?? [];
+  if (id !== now && old.some(r => r[0] || r[1]) && confirm(`Schon eingetragene Sätze von „${S.ex[now].name}“ zu „${S.ex[id].name}“ verschieben? Bei „Abbrechen“ bleiben sie, wo sie sind.`)) {
+    a.rows[id] = [...(a.rows[id] ?? []).filter(r => r[0] || r[1]), ...old.filter(r => r[0] || r[1])]; delete a.rows[now];
+  }
+  if (!S.edit && !filled(a) && !a.dated) a.date = iso();
+  a.swap = { ...a.swap }; if (id === slot) delete a.swap[slot]; else a.swap[slot] = id;
+  save(); render();
+}
 function rowsOf(ex) {
   const rows = active().rows[ex] ??= [];
   while (rows.length < S.ex[ex].sets) rows.push(["", ""]);
@@ -233,10 +276,11 @@ function lastCell(ex, i) {
   }
   return mark + (last[0] ? n1(last[0]) + " × " + last[1] : last[1] + " Wdh.");
 }
-function exBlock(ex) {
+function exBlock({ ex, slot }) {
   const e = S.ex[ex], last = lastOf(ex), up = suggestion(ex, last);
   return `<section class="ex" data-ex="${esc(ex)}">
     <div class="exhead"><h2>${esc(e.name)}</h2><span class="mute">${e.sets} × ${e.lo}–${e.hi}</span></div>
+    ${slot !== ex ? `<p class="mute">statt ${esc(S.ex[slot].name)}</p>` : ""}
     ${up ? `<p class="tip">${ramped(last) ? `Letztes Mal ${n1(topKg(last))} kg voll geschafft. Versuch als schwersten Satz` : "Letztes Mal alles geschafft. Versuch"} heute ${n1(up)} kg.</p>` : ""}
     <table class="sets"><thead><tr><th>Satz</th><th>kg</th><th>Wdh.</th><th>${last ? "Letztes Mal" : ""}</th></tr></thead><tbody>
     ${rowsOf(ex).map(([kg, r], i) => `<tr><td class="num">${i + 1}</td>
@@ -244,7 +288,9 @@ function exBlock(ex) {
       <td><input data-f="1" data-i="${i}" inputmode="numeric" autocomplete="off" maxlength="3" value="${esc(r)}" aria-label="${esc(e.name)}, Satz ${i + 1}, Wiederholungen"></td>
       <td class="last num" data-last="${i}">${lastCell(ex, i)}</td></tr>`).join("")}
     </tbody></table>
-    <button class="plain" data-do="addset" data-ex="${esc(ex)}">Satz hinzufügen</button></section>`;
+    <div class="acts"><button class="plain" data-do="addset" data-ex="${esc(ex)}">Satz hinzufügen</button>
+    <select class="swap" data-swap="${esc(slot)}" data-now="${esc(ex)}" aria-label="${esc(e.name)} durch eine andere Übung ersetzen"><option value="">Gerät besetzt?</option>
+      ${slot !== ex ? `<option value="back">Zurück zu ${esc(S.ex[slot].name)}</option>` : ""}${alternatives(slot).map(n => `<option value="n:${esc(n)}">${esc(n)}</option>`).join("")}<option value="new">Andere Übung eingeben</option></select></div></section>`;
 }
 function viewTraining() {
   const a = active();
@@ -260,14 +306,14 @@ function viewTraining() {
 }
 function finish() {
   const a = active(), items = [], noKg = [], noReps = [];
-  for (const ex of shownEx(a)) {
+  for (const { ex, slot } of shownEx(a)) {
     const sets = [];
     for (const [k, r] of rowsOf(ex)) {
       const kg = num(k), reps = parseInt(r, 10);
       if (reps > 0) { sets.push([kg ?? 0, reps]); if (kg === null && !noKg.includes(ex)) noKg.push(ex); }
       else if (kg !== null && !noReps.includes(ex)) noReps.push(ex);
     }
-    if (sets.length) items.push({ ex, sets });
+    if (sets.length) items.push(slot === ex ? { ex, sets } : { ex, sets, for: slot });
   }
   const names = l => l.map(id => S.ex[id].name).join(", ");
   if (!items.length) return toast("Trag mindestens einen Satz mit Wiederholungen ein.");
@@ -293,7 +339,7 @@ function showSession(s, fresh) {
       compared++; if (score(now, w) > score(last, w) + 0.001) better++;
       right = `<span class="right ${tone(d)}">${showPct(d) || "neu"}${score(now, w) > top + 0.001 ? `<br><span style="font-size:14px">Rekord</span>` : ""}</span>`;
     }
-    return `<div class="row"><div><strong>${esc(S.ex[i.ex].name)}</strong><span class="mute">${showSets(i.sets)}</span></div>${right}</div>`;
+    return `<div class="row"><div><strong>${esc(S.ex[i.ex].name)}</strong><span class="mute">${showSets(i.sets)}${S.ex[i.for] ? `<br>statt ${esc(S.ex[i.for].name)}` : ""}</span></div>${right}</div>`;
   });
   const lead = !compared ? "Dein Startpunkt steht. Ab dem nächsten Mal siehst du hier deine Steigerung."
     : better ? `Bei ${better} von ${plural(compared, "Übung", "Übungen")} stärker als letztes Mal.` : "Diesmal keine Steigerung. Gleiches Gewicht, nächstes Mal eine Wiederholung mehr.";
@@ -448,7 +494,7 @@ const DO = {
   exercise(d) { showExercise(d.ex); },
   edit(d) {
     const s = S.sessions.find(x => x.id === +d.id);
-    S.edit = { id: s.id, plan: s.plan, date: s.date, rows: Object.fromEntries(s.items.map(i => [i.ex, i.sets.map(([kg, r]) => [kg ? String(kg).replace(".", ",") : "", String(r)])])) };
+    S.edit = { id: s.id, plan: s.plan, date: s.date, swap: Object.fromEntries(s.items.filter(i => S.ex[i.for]).map(i => [i.for, i.ex])), rows: Object.fromEntries(s.items.map(i => [i.ex, i.sets.map(([kg, r]) => [kg ? String(kg).replace(".", ",") : "", String(r)])])) };
     save(); $("#dlg").close(); go("training");
   },
   canceledit() { S.edit = null; save(); go("log"); },
@@ -480,6 +526,7 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => {
   const t = e.target;
   if (t.id === "date") { const a = active(); if (t.value && t.value <= iso()) { a.date = t.value; a.dated = true; save(); } render(); }
+  else if (t.dataset.swap && t.value) swap(t.dataset.swap, t.dataset.now, t.value);
   else if (t.id === "file") { if (t.files[0]) restore(t.files[0]); t.value = ""; }
   else if (t.dataset.add !== undefined && t.value) {
     let id = t.value; if (id === "+") { id = "u" + Date.now(); S.ex[id] = { name: "Neue Übung", sets: 3, lo: 8, hi: 12, step: 2.5 }; }
@@ -504,9 +551,9 @@ document.addEventListener("submit", e => {
   S.body = S.body.filter(b => b.date !== iso()).concat({ date: iso(), kg }); sortAll(); save(); render(); toast("Gewicht gespeichert.");
 });
 // Neuer Tag, während die App im Hintergrund war
-document.addEventListener("visibilitychange", () => { if (!document.hidden && S.draft && !filled(S.draft) && S.draft.date !== iso()) { S.draft = null; if (!$("#dlg").open) render(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.draft && !filled(S.draft) && !S.draft.dated && S.draft.date !== iso()) { S.draft = null; if (!$("#dlg").open) render(); } });
 
-if (S.draft && !filled(S.draft)) S.draft = null;
+if (S.draft && !filled(S.draft) && !(S.draft.date === iso() && Object.keys(S.draft.swap ?? {}).length)) S.draft = null;
 render();
 navigator.storage?.persist?.();
 if ("serviceWorker" in navigator && location.protocol === "https:" || location.hostname === "localhost") navigator.serviceWorker.register("sw.js").catch(() => {});

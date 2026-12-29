@@ -123,7 +123,7 @@ const START = {
   ex: {
     bank:    { name: "Bankdrücken",       sets: 3, lo: 6,  hi: 10, step: 2.5 },
     rudern:  { name: "Kabelrudern",       sets: 3, lo: 8,  hi: 12, step: 2.5 },
-    presse:  { name: "Beinpresse",        sets: 3, lo: 8,  hi: 12, step: 5 },
+    presse:  { name: "Beinpresse",        sets: 2, lo: 8,  hi: 12, step: 5 },
     beuger:  { name: "Beinbeuger",        sets: 3, lo: 10, hi: 15, step: 2.5 },
     seit:    { name: "Seitheben",         sets: 3, lo: 12, hi: 15, step: 1 },
     trizeps: { name: "Trizepsdrücken",    sets: 3, lo: 10, hi: 15, step: 2.5 },
@@ -131,8 +131,14 @@ const START = {
     latzug:  { name: "Latzug",            sets: 3, lo: 8,  hi: 12, step: 2.5 },
     schulter:{ name: "Schulterdrücken",   sets: 3, lo: 8,  hi: 12, step: 2.5 },
     bizeps:  { name: "Bizepscurls",       sets: 3, lo: 10, hi: 15, step: 1 },
+    sitz:    { name: "Beinbeuger sitzend", sets: 2, lo: 10, hi: 15, step: 2.5 },
+    strecker:{ name: "Beinstrecker",      sets: 2, lo: 10, hi: 15, step: 2.5 },
+    kopf:    { name: "Trizepsdrücken über Kopf", sets: 3, lo: 10, hi: 15, step: 2.5 },
+    reverse: { name: "Reverse Butterfly", sets: 2, lo: 12, hi: 15, step: 2.5 },
+    waden:   { name: "Wadenheben stehend", sets: 3, lo: 10, hi: 15, step: 5 },
   },
-  plan: { A: ["bank", "rudern", "presse", "beuger", "seit", "trizeps"], B: ["schraeg", "latzug", "presse", "beuger", "schulter", "bizeps"] },
+  plan: { A: ["bank", "rudern", "presse", "sitz", "seit", "kopf", "waden"], B: ["schraeg", "latzug", "strecker", "sitz", "schulter", "reverse", "bizeps"] },
+  planV: 2,      // Stand des vorgeschlagenen Plans
   sessions: [],  // { id, date, plan, items: [{ ex, sets: [[kg, wdh], ...] }] }
   body: [],      // { date, kg }
   draft: null, edit: null, lastBackup: null,
@@ -148,6 +154,7 @@ const SIMILAR = [
   ["Schulterdrücken", "Schulterpresse", "Kurzhantel-Schulterdrücken"],
   ["Reverse Butterfly", "Face Pulls", "Vorgebeugtes Seitheben"],
   ["Trizepsdrücken", "Trizepsdrücken über Kopf", "Dips-Maschine"],
+  ["Wadenheben stehend", "Wadenheben", "Wadenheben an der Beinpresse", "Wadenheben sitzend"],
   ["Bizepscurls", "Hammercurls", "Kabelcurls", "Bizepsmaschine"],
 ];
 const GOAL = 3; // Trainings pro Woche
@@ -155,7 +162,10 @@ const GOAL = 3; // Trainings pro Woche
 let S = load(), tab = "training", range = 28, openEx = null;
 
 function load() {
-  try { const d = JSON.parse(localStorage.getItem(KEY)); if (valid(d)) return d; } catch {}
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) { const d = JSON.parse(raw); if (valid(d)) return d; localStorage.setItem(KEY + "-alt", raw); } // Unlesbares nie überschreiben
+  } catch {}
   return structuredClone(START);
 }
 function save() {
@@ -204,6 +214,28 @@ const isBefore = (s, date, id) => s.date < date || (s.date === date && s.id < id
 // Alle Einträge einer Übung, alt nach neu
 const history = (ex, date = "9999", id = 0) => S.sessions.filter(s => isBefore(s, date, id)).flatMap(s => s.items.filter(i => i.ex === ex).map(i => ({ date: s.date, sets: i.sets })));
 const nextPlan = () => S.sessions.at(-1)?.plan === "A" ? "B" : "A";
+
+// ---------- Neuer Plan für alle, die die App schon nutzen ----------
+const planNote = () => S.planV >= START.planV ? "" : `<div class="note"><strong>Neuer Plan mit Waden</strong><br>Beinbeuger sitzend, Beinstrecker, Trizeps über Kopf, Reverse Butterfly und Wadenheben. Deine Einträge bleiben.
+  <div class="acts"><button class="plain" data-do="newplan">Übernehmen</button><button class="plain" data-do="keepplan">Alten Plan behalten</button></div></div>`;
+// Leere Zeilen eines laufenden Trainings an eine neue Satzzahl anpassen
+function trimRows() { for (const rows of Object.values(S.draft?.rows ?? {})) while (rows.length && !rows.at(-1)[0] && !rows.at(-1)[1]) rows.pop(); }
+function newPlan() {
+  const find = name => Object.keys(S.ex).find(id => sameName(S.ex[id].name, name)), before = [...S.plan.A, ...S.plan.B];
+  const curl = find("Beinbeuger");
+  if (curl && !find("Beinbeuger sitzend") && history(curl).length && confirm("Hast du Beinbeuger bisher schon im Sitzen gemacht? Bei „OK“ läuft deine Kurve weiter, bei „Abbrechen“ startet die Übung neu.")) S.ex[curl].name = "Beinbeuger sitzend";
+  const use = id => {
+    if (id === "bank") { const own = S.plan.A.find(x => x === "bank" || ["Brustpresse", "Bankdrücken"].some(n => sameName(S.ex[x].name, n))); if (own) return own; }
+    const e = START.ex[id]; let own = find(e.name);
+    if (!own) { own = S.ex[id] ? "u" + Date.now() + id : id; S.ex[own] = { ...e }; }
+    if (e.sets === 2) S.ex[own].sets = 2;
+    return own;
+  };
+  const plan = { A: START.plan.A.map(use), B: START.plan.B.map(use) }, isNew = [...plan.A, ...plan.B];
+  for (const p of ["A", "B"]) for (const id of S.plan[p]) if (!START.ex[id] && !isNew.includes(id)) plan[p].push(id); // selbst hinzugefügte Übungen
+  S.plan = plan; S.planV = START.planV; trimRows(); save(); render(); scrollTo(0, 0);
+  toast(before.some(id => !START.ex[id] && !isNew.includes(id)) ? "Neuer Plan ist drin. Deine eigenen Übungen stehen am Ende." : "Neuer Plan ist drin.");
+}
 
 // ---------- Training ----------
 function active() {
@@ -296,7 +328,7 @@ function viewTraining() {
   const a = active();
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent), standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
   return `${ios && !standalone ? `<p class="note">Leg die Seite zuerst als App ab: Teilen, dann „Zum Home-Bildschirm“. Einträge aus Safari erscheinen nicht in der App.</p>` : ""}
-    <header class="head"><div><h1>Training ${a.plan}</h1>
+    ${S.edit ? "" : planNote()}<header class="head"><div><h1>Training ${a.plan}</h1>
       <input class="date" type="date" id="date" value="${a.date}" max="${iso()}" aria-label="Datum"></div>
       <div class="seg" role="group" aria-label="Training wählen">${["A", "B"].map(p => `<button data-do="plan" data-p="${p}" aria-pressed="${a.plan === p}">${p}</button>`).join("")}</div></header>
     ${S.edit ? `<p class="note">Du bearbeitest ein gespeichertes Training.</p>` : ""}
@@ -459,7 +491,7 @@ function viewPlan() {
       <button class="plain danger" data-do="remove" data-p="${p}" data-i="${i}">Entfernen</button></div></details>`; }).join("")}
     <div class="pad"><select data-add="${p}" aria-label="Übung zu Training ${p} hinzufügen"><option value="">Übung hinzufügen</option><option value="+">Neue Übung</option>
       ${Object.keys(S.ex).filter(id => !S.plan[p].includes(id)).map(id => `<option value="${esc(id)}">${esc(S.ex[id].name)}</option>`).join("")}</select></div></div>`;
-  return `<header class="head"><h1>Plan</h1></header>${block("A")}${block("B")}
+  return `<header class="head"><h1>Plan</h1></header>${planNote()}${block("A")}${block("B")}
     <h2 style="padding:0 20px 8px">Backup</h2><div class="paper"><p class="pad mute">Deine Daten liegen nur auf diesem iPhone. Sichere sie ab und zu, z. B. in „Dateien“. Letztes Backup: ${S.lastBackup ? showDate(S.lastBackup, { day: "numeric", month: "long", year: "numeric" }) : "noch keins"}.</p>
     <div class="acts"><button class="plain" data-do="backup">Backup sichern</button><button class="plain" data-do="restore">Backup laden</button></div></div>`;
 }
@@ -475,7 +507,7 @@ async function restore(file) {
   let d; try { d = JSON.parse(await file.text()); } catch {}
   if (!valid(d)) return toast("Das ist kein Gym-Log-Backup. Wähl eine Datei, die mit gym-log beginnt.");
   if (!confirm(`Backup mit ${plural(d.sessions.length, "Training", "Trainings")} laden? Es ersetzt deine ${plural(S.sessions.length, "aktuelles Training", "aktuellen Trainings")}.`)) return;
-  S = { ...structuredClone(START), ...d, draft: null, edit: null }; sortAll(); save(); render(); toast("Backup geladen.");
+  S = { ...structuredClone(START), ...d, planV: d.planV ?? 1, draft: null, edit: null }; sortAll(); save(); render(); toast("Backup geladen.");
 }
 
 // ---------- Anzeige und Bedienung ----------
@@ -487,6 +519,7 @@ function render() {
 const go = t => { tab = t; render(); scrollTo(0, 0); };
 const DO = {
   tab: d => go(d.t), close: () => $("#dlg").close(), finish, backup, restore: () => $("#file").click(),
+  newplan: newPlan, keepplan() { S.planV = START.planV; save(); render(); },
   plan(d) { active().plan = d.p; save(); render(); },
   addset(d) { rowsOf(d.ex).push(["", ""]); save(); render(); },
   range(d) { range = +d.r; render(); },
@@ -537,6 +570,7 @@ document.addEventListener("change", e => {
     if (p === "name") { if (t.value.trim()) x.name = t.value.trim(); }
     else if (p === "step") { if (v > 0 && v <= 50) x.step = v; }
     else if (v >= 1 && v <= (p === "sets" ? 10 : 100)) x[p] = Math.round(v);
+    if (p === "sets") trimRows();
     if (x.lo > x.hi) p === "lo" ? x.hi = x.lo : x.lo = x.hi;
     save();
     const box = t.closest("details"); box.querySelector("summary strong").textContent = x.name; box.querySelector("summary .mute").textContent = `${x.sets} × ${x.lo}–${x.hi}`;
